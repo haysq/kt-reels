@@ -1,13 +1,13 @@
-# Her sabah karabuktadilat.com'daki g√ºn√ºn Reels kartlarƒ±ndan video √ºretir ve "videolar" dalƒ±na koyar.
-# Sunucu (lib/ig-yayinla.php) videoyu raw.githubusercontent.com'dan indirip @karabuktbd'ye payla≈üƒ±r.
-# Gizli anahtar yok: yalnƒ±zca herkese a√ßƒ±k kartlarƒ± okur, kendi deposuna yazar.
+# Her sabah karabuktadilat.com'daki günün reels.txt listesindeki kartlardan (28 Kasım 2026'dan beri: kamu ilanı videosu) video üretir ve "videolar" dalına koyar.
+# Sunucu (lib/ig-yayinla.php) videoyu raw.githubusercontent.com'dan indirip @karabuktbd'ye paylaşır.
+# Gizli anahtar yok: yalnızca herkese açık kartları okur, kendi deposuna yazar.
 name: reels
 on:
   schedule:
-    - cron: '40 3 * * *'   # 06:40 T√ºrkiye (paket 06:00'da √ºretilir)
+    - cron: '40 3 * * *'   # 06:40 Türkiye (paket 06:00'da üretilir)
   workflow_dispatch:
     inputs:
-      tarih: { description: 'YYYY-MM-DD (bo≈üsa bug√ºn)', required: false }
+      tarih: { description: 'YYYY-MM-DD (boşsa bugün)', required: false }
 permissions:
   contents: write
 jobs:
@@ -17,30 +17,38 @@ jobs:
     steps:
       - name: ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
-      - name: Kartlarƒ± indir
+      - name: Kartları indir
         run: |
           D="${{ github.event.inputs.tarih }}"; [ -n "$D" ] || D=$(TZ=Europe/Istanbul date +%F); echo "D=$D" >> $GITHUB_ENV
           B=https://karabuktadilat.com/ig/$D; mkdir -p k out/$D
-          for on in a b c; do i=1; while [ $i -le 20 ] && curl -fsS --max-time 40 --retry 3 --retry-delay 5 "$B/reel-$on-$i.jpg" -o "k/reel-$on-$i.jpg" 2>/dev/null; do i=$((i+1)); done; rm -f "k/reel-$on-$i.jpg"; done
-          ls k/reel-a-1.jpg k/reel-b-1.jpg k/reel-c-1.jpg   # kart yoksa i≈ü burada durur
-          ls k
-      - name: Videolarƒ± √ºret
+          # Hangi videolar üretilecek: sunucudaki reels.txt (satır başına "ad [zoom]"). Dosya yoksa ya da boşsa video üretilmez.
+          curl -fsS --max-time 40 --retry 3 --retry-delay 5 "$B/reels.txt" -o k/reels.txt || : > k/reels.txt
+          grep -E '^reel-[a-z]( zoom)?$' k/reels.txt > k/liste || true
+          if [ ! -s k/liste ]; then echo "Bugün üretilecek video yok"; exit 0; fi
+          while read -r on ek; do
+            i=1; while [ $i -le 20 ] && curl -fsS --max-time 40 --retry 3 --retry-delay 5 "$B/$on-$i.jpg" -o "k/$on-$i.jpg" 2>/dev/null; do i=$((i+1)); done; rm -f "k/$on-$i.jpg"
+            ls "k/$on-1.jpg"   # kart yoksa iş burada durur
+          done < k/liste
+          echo "VAR=1" >> $GITHUB_ENV; ls k
+      - name: Videoları üret
+        if: env.VAR == '1'
         run: |
-          yap() {  # yap <onek> <cikti.mp4> [zoom]  (kaynak/reels-yap.sh ile aynƒ±)
-            local on=$1 cikti=$2 zoom=${3:-0}; local -a girdi=(); local i=0 f
-            for f in $(ls k/$on-*.jpg | sort -V); do if [ "$zoom" = "1" ]; then girdi+=(-i "$f"); else girdi+=(-loop 1 -t 4.5 -i "$f"); fi; i=$((i+1)); done
-            local fc="" son n=$i k adim=4.0; [ "$zoom" = "1" ] && adim=6.5; local ofs=$adim
+          yap() {  # yap <onek> <cikti.mp4> [zoom]  (kaynak/reels-yap.sh ile aynı)
+            local on=$1 cikti=$2 zoom=${3:-0}; local -a girdi=(); local i=0 f sure=4.5 gecis=4.0; [ "$on" = "reel-k" ] && { sure=6.5; gecis=6.0; }   # ilan kartları daha uzun okunur
+            for f in $(ls k/$on-*.jpg | sort -V); do if [ "$zoom" = "1" ]; then girdi+=(-i "$f"); else girdi+=(-loop 1 -t "$sure" -i "$f"); fi; i=$((i+1)); done
+            local fc="" son n=$i k adim=$gecis; [ "$zoom" = "1" ] && adim=6.5; local ofs=$adim
             if [ "$zoom" = "1" ]; then for ((k=0;k<n;k++)); do fc+="[$k:v]scale=2160:3840,zoompan=z='min(zoom+0.0009,1.13)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=210:s=1080x1920:fps=30,setsar=1[z$k];"; done
             else for ((k=0;k<n;k++)); do fc+="[$k:v]setsar=1[z$k];"; done; fi
             son="[z0]"
             for ((k=1;k<n;k++)); do fc+="${son}[z$k]xfade=transition=fade:duration=0.5:offset=$ofs[v$k];"; son="[v$k]"; ofs=$(echo "$ofs+$adim"|bc); done
             if [ "$n" -eq 1 ]; then fc="${fc}[z0]null[vout]"; else fc="${fc%;}"; fc="${fc%\[v$((n-1))\]}"; fc+="[vout]"; fi
-            ffmpeg -y -loglevel error "${girdi[@]}" -f lavfi -t 200 -i anullsrc=r=44100:cl=stereo -filter_complex "$fc" -map "[vout]" -map "$n:a" \
+            ffmpeg -nostdin -y -loglevel error "${girdi[@]}" -f lavfi -t 200 -i anullsrc=r=44100:cl=stereo -filter_complex "$fc" -map "[vout]" -map "$n:a" \
               -c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart -c:a aac -shortest "$cikti"
           }
-          yap reel-a out/$D/reel-a.mp4; yap reel-b out/$D/reel-b.mp4; yap reel-c out/$D/reel-c.mp4 1
+          while read -r on ek; do z=0; [ "$ek" = "zoom" ] && z=1; yap "$on" "out/$D/$on.mp4" $z; done < k/liste
           ls -la out/$D
-      - name: videolar dalƒ±na koy (yalnƒ±z son g√ºn tutulur, depo ≈üi≈ümez)
+      - name: videolar dalına koy (yalnız son gün tutulur, depo şişmez)
+        if: env.VAR == '1'
         run: |
           cd out && git init -q -b videolar && git add . \
           && git -c user.name=kt-reels -c user.email=kt-reels@users.noreply.github.com commit -qm "Reels $D" \
